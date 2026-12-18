@@ -176,31 +176,128 @@ def parse_activity(value, units: str) -> tuple[float, str]:
     return pic50, censor
 
 
-def read_input(csv_path: str | Path, smiles_col: str, activity: dict[str, str],
-               units: str = "uM", id_col: str | None = None) -> pd.DataFrame:
-    """Read and normalise the collaborator's file.
+SMILES_HINTS = ("smiles", "canonical_smiles", "isomeric_smiles", "smi",
+                "structure", "mol")
+ID_HINTS = ("compound", "compound_id", "id", "name", "molecule",
+            "molecule_name", "cmpd", "chembl_id", "code")
+_ACT_RE = {t: re.compile(rf"hdac[\s_\-]*{t[4:]}(?!\d)", re.I)
+           for t in ("HDAC1", "HDAC4", "HDAC7")}
+_UNIT_RE = [(re.compile(r"\bpic50|\bpki|\bpotency_log", re.I), "pIC50"),
+            (re.compile(r"\bnm\b|\(nm\)|_nm", re.I), "nM"),
+            (re.compile(r"\bum\b|\(um\)|_um|µm|μm", re.I), "uM")]
 
-    activity maps our target names to their column names, e.g.
-        {"HDAC1": "hdac1_ic50_um", "HDAC7": "hdac7_ic50_um"}
-    units is one of "uM", "nM", "pIC50".
+
+def _load_table(source) -> tuple[pd.DataFrame, str]:
+    """Accept a .csv/.tsv path, a .smi/.txt list, or pasted SMILES text."""
+    text_block = (isinstance(source, str)
+                  and ("\n" in source.strip() or not Path(source).exists())
+                  and not str(source).lower().endswith((".csv", ".tsv")))
+    if text_block:
+        lines = [l.strip() for l in str(source).splitlines()]
+        rows = [l.split() for l in lines if l and not l.startswith("#")]
+        if not rows:
+            raise ValueError("no SMILES found in the pasted text")
+        return (pd.DataFrame({"smiles": [r[0] for r in rows],
+                              "name": [" ".join(r[1:]) or None for r in rows]}),
+                "pasted text")
+
+    path = Path(source)
+    if not path.exists():
+        raise FileNotFoundError(f"{path} not found")
+    if path.suffix.lower() in (".smi", ".txt", ".ism"):
+        rows = [l.split() for l in path.read_text().splitlines()
+                if l.strip() and not l.startswith("#")]
+        return (pd.DataFrame({"smiles": [r[0] for r in rows],
+                              "name": [" ".join(r[1:]) or None for r in rows]}),
+                str(path))
+    sep = "\t" if path.suffix.lower() == ".tsv" else ","
+    return pd.read_csv(path, sep=sep), str(path)
+
+
+def _pick(columns, hints) -> str | None:
+    lower = {c.lower().strip(): c for c in columns}
+    for h in hints:
+        if h in lower:
+            return lower[h]
+    for c in columns:                      # substring fallback
+        if any(h in c.lower() for h in hints):
+            return c
+    return None
+
+
+def read_input(source, smiles_col: str | None = None,
+               activity: dict[str, str] | None = None,
+               units: str = "uM", id_col: str | None = None) -> pd.DataFrame:
+    """Read structures, and measurements if there are any.
+
+    `source` may be a .csv/.tsv file, a .smi/.txt list, or a block of pasted
+    SMILES text. Only structures are required: with no measurement columns the
+    notebook simply predicts, which is also the cleaner experiment, since
+    predictions made before the measurements are revealed cannot be tuned to
+    them.
+
+    Everything except `source` is optional and auto-detected from column
+    names. Each decision is printed, so a wrong guess is visible rather than
+    silent.
     """
     if units not in {"uM", "nM", "pIC50"}:
         raise ValueError('units must be "uM", "nM" or "pIC50"')
-    src = pd.read_csv(csv_path)
-    missing = [c for c in [smiles_col, *activity.values()] if c not in src.columns]
-    if missing:
-        raise ValueError(f"columns not found in {csv_path}: {missing}. "
-                         f"Available: {list(src.columns)}")
+    src, origin = _load_table(source)
+    if len(src.columns) == 1:
+        smiles_col = smiles_col or src.columns[0]
+
+    if smiles_col is None:
+        smiles_col = _pick(src.columns, SMILES_HINTS)
+        if smiles_col is None:
+            raise ValueError(
+                f"could not find a SMILES column in {list(src.columns)}. "
+                f"Pass smiles_col='yourcolumn'.")
+        print(f"  structures: '{smiles_col}'")
+    if smiles_col not in src.columns:
+        raise ValueError(f"no column {smiles_col!r}. Found: {list(src.columns)}")
+
+    if id_col is None:
+        id_col = _pick([c for c in src.columns if c != smiles_col], ID_HINTS)
+        if id_col:
+            print(f"  names:      '{id_col}'")
+
+    if activity is None:
+        activity = {}
+        for target, rx in _ACT_RE.items():
+            hits = [c for c in src.columns if rx.search(c) and c != smiles_col]
+            if len(hits) == 1:
+                activity[target] = hits[0]
+            elif len(hits) > 1:
+                print(f"  note: several columns look like {target} ({hits}); "
+                      f"pass activity={{'{target}': '...'}} to choose")
+        if activity:
+            for t, c in activity.items():
+                print(f"  {t + ':':<11} '{c}'")
 
     out = pd.DataFrame()
-    out["input_id"] = (src[id_col].astype(str) if id_col
-                       else [f"cmpd_{i+1}" for i in range(len(src))])
+    fallback = [f"cmpd_{i+1}" for i in range(len(src))]
+    if id_col:
+        ids = src[id_col]
+        # a blank cell in the id column must not become the string "nan"
+        out["input_id"] = [fallback[i] if pd.isna(v) or not str(v).strip()
+                           else str(v) for i, v in enumerate(ids)]
+    else:
+        out["input_id"] = fallback
     out["input_smiles"] = src[smiles_col].astype(str)
 
     for target, col in activity.items():
         if target not in TARGETS:
             raise ValueError(f"unknown target {target!r}; use {TARGETS}")
-        parsed = [parse_activity(v, units) for v in src[col]]
+        if col not in src.columns:
+            raise ValueError(f"no column {col!r} for {target}")
+        u = units
+        for rx, guess in _UNIT_RE:
+            if rx.search(col):
+                u = guess
+                break
+        if u != units:
+            print(f"  read {target} as {u} (from the column name)")
+        parsed = [parse_activity(v, u) for v in src[col]]
         out[f"measured_{target}"] = [p for p, _ in parsed]
         out[f"censor_{target}"] = [c for _, c in parsed]
 
@@ -214,8 +311,9 @@ def read_input(csv_path: str | Path, smiles_col: str, activity: dict[str, str],
               f"dropped: {list(out.loc[bad, 'input_id'][:5])}"
               f"{' ...' if bad.sum() > 5 else ''}")
         out = out[~bad].reset_index(drop=True)
+    if out.empty:
+        raise ValueError("no usable structures were read")
 
-    # pooled class IIa, matching how the training target was built
     present = [t for t in CLASS_IIA if f"measured_{t}" in out.columns]
     if present and "measured_classIIa" not in out.columns:
         out["measured_classIIa"] = out[[f"measured_{t}" for t in present]].mean(
@@ -232,15 +330,17 @@ def read_input(csv_path: str | Path, smiles_col: str, activity: dict[str, str],
             odd = out[col].notna() & ~out[col].between(PIC50_MIN, PIC50_MAX)
             if odd.any():
                 print(f"  warning: {int(odd.sum())} {t} values fall outside "
-                      f"pIC50 {PIC50_MIN}-{PIC50_MAX}. Check the units "
-                      f"(you declared {units!r}).")
+                      f"pIC50 {PIC50_MIN}-{PIC50_MAX}. Check the units.")
 
     dup = out.inchikey.duplicated(keep=False)
     if dup.any():
         print(f"  note: {int(dup.sum())} rows share a standard InChIKey with "
               f"another row (salts or stereoisomers collapsing together)")
 
-    print(f"read {len(out)} usable compounds from {csv_path}")
+    mode = ("predict and score" if any(c.startswith("measured_")
+                                       for c in out.columns)
+            else "predict only (no measurements supplied)")
+    print(f"read {len(out)} compounds from {origin} -- {mode}")
     return out
 
 
@@ -315,6 +415,12 @@ def predict(pkg: Package, data: pd.DataFrame,
     out["near_duplicate"] = out.is_novel & (
         out.nearest_training_tanimoto >= NEAR_DUP)
     out["strictly_novel"] = out.is_novel & ~out.near_duplicate
+
+    # The actionable output when no measurements are supplied: which side of
+    # the family the compound favours. CUT is one log unit, i.e. ten-fold.
+    out["call"] = np.select(
+        [out.predicted_window > CUT, out.predicted_window < -CUT],
+        ["class I-selective", "class IIa-selective"], default="non-selective")
 
     # ---- measured window --------------------------------------------------
     if {"measured_HDAC1", "measured_classIIa"} <= set(out.columns):
@@ -405,7 +511,25 @@ def _stat_block(true: np.ndarray, pred: np.ndarray, with_direction: bool) -> dic
 
 
 def evaluate(pkg: Package, pred: pd.DataFrame) -> dict:
-    """Score every available comparison, split by overlap and domain."""
+    """Score every available comparison, split by overlap and domain.
+
+    With no measurements supplied there is nothing to score, so this returns
+    a prediction-only summary instead.
+    """
+    counts = {
+        "n_compounds": int(len(pred)),
+        "n_in_training": int((~pred.is_novel).sum()),
+        "n_near_duplicate": int(pred.near_duplicate.sum()),
+        "n_strictly_novel": int(pred.strictly_novel.sum()),
+        "n_in_domain": int(pred.in_domain.sum()),
+        "near_duplicate_tanimoto": NEAR_DUP,
+    }
+    if not any(c.startswith("measured_") for c in pred.columns):
+        return {"mode": "prediction_only", **counts,
+                "calls": {k: int(v) for k, v in
+                          pred.call.value_counts().to_dict().items()},
+                "cut_log_units": CUT}
+
     subsets = {
         "all": np.ones(len(pred), dtype=bool),
         "novel_by_inchikey": pred.is_novel.to_numpy(),
@@ -416,14 +540,9 @@ def evaluate(pkg: Package, pred: pd.DataFrame) -> dict:
     }
 
     results: dict = {
-        "n_compounds": int(len(pred)),
-        "n_in_training": int((~pred.is_novel).sum()),
+        "mode": "predict_and_score", **counts,
         "n_novel_by_inchikey": int(pred.is_novel.sum()),
-        "n_near_duplicate": int(pred.near_duplicate.sum()),
-        "n_strictly_novel": int(pred.strictly_novel.sum()),
-        "n_in_domain": int(pred.in_domain.sum()),
         "cut_log_units": CUT,
-        "near_duplicate_tanimoto": NEAR_DUP,
         "comparisons": {},
     }
 
@@ -476,7 +595,58 @@ def _fmt(block: dict) -> str:
     return s
 
 
-def report(results: dict, save_to: str | Path | None = "results.json") -> None:
+def report_predictions(results: dict, pred: pd.DataFrame, top: int = 10,
+                       save_to: str | Path | None = "results.json") -> None:
+    """Summary when only structures were supplied."""
+    print("=" * 78)
+    print("PREDICTIONS  (no measurements supplied, so nothing is scored)")
+    print("=" * 78)
+    print(f"{results['n_compounds']} compounds")
+    print(f"  {results['n_in_training']:>5} already in our training data")
+    print(f"  {results['n_near_duplicate']:>5} close analogues of training "
+          f"compounds (Tanimoto >= {results['near_duplicate_tanimoto']})")
+    print(f"  {results['n_strictly_novel']:>5} strictly novel")
+    print(f"  {results['n_in_domain']:>5} inside the applicability domain")
+
+    print("\ncall (window beyond +/-1 log unit, i.e. ten-fold):")
+    for k in ("class IIa-selective", "class I-selective", "non-selective"):
+        print(f"  {results['calls'].get(k, 0):>5}  {k}")
+
+    # Each list is restricted to its own side, so a compound never appears in
+    # both -- which it would on a small input if we just took the head.
+    for label, asc, side in (("Most class IIa-selective", True,
+                              pred.predicted_window < 0),
+                             ("Most class I-selective", False,
+                              pred.predicted_window > 0)):
+        d = pred[side].sort_values("predicted_window", ascending=asc).head(top)
+        print(f"\n{label}:")
+        if d.empty:
+            print("  none predicted on this side")
+            continue
+        print(f"  {'compound':<24}{'window':>8}{'HDAC1':>8}{'IIa':>7}"
+              f"{'Tc':>7}  novel")
+        for _, r in d.iterrows():
+            print(f"  {str(r.input_id)[:23]:<24}{r.predicted_window:>8.2f}"
+                  f"{r.predicted_HDAC1:>8.2f}{r.predicted_classIIa:>7.2f}"
+                  f"{r.nearest_training_tanimoto:>7.2f}"
+                  f"  {'yes' if r.strictly_novel else 'no'}")
+
+    print("\n" + "-" * 78)
+    print("These are ranks, not measurements. The window carries about 0.9 log")
+    print("units of uncertainty, and compounds with a low Tc are extrapolation.")
+    print("Send measurements back and rerun to have the notebook score itself.")
+    print("-" * 78)
+    if save_to:
+        Path(save_to).write_text(json.dumps(results, indent=2))
+        print(f"\nsummary written to {save_to}")
+
+
+def report(results: dict, save_to: str | Path | None = "results.json",
+           pred: pd.DataFrame | None = None) -> None:
+    if results.get("mode") == "prediction_only":
+        if pred is None:
+            raise ValueError("pass pred= to report() for prediction-only runs")
+        return report_predictions(results, pred, save_to=save_to)
     print("=" * 78)
     print("EXTERNAL VALIDATION RESULT")
     print("=" * 78)
@@ -602,6 +772,59 @@ def plot_window(pred: pd.DataFrame, results: dict,
         fig.savefig(save_to, facecolor=SURFACE)
         print(f"plot written to {save_to}")
     return fig
+
+
+def plot_predictions(pred: pd.DataFrame,
+                     save_to: str | Path | None = "predicted_windows.png"):
+    """Where the predicted windows fall, when there is nothing to compare to."""
+    import matplotlib.pyplot as plt
+    fig = plt.figure(figsize=(7.4, 4.6), facecolor=SURFACE, dpi=150)
+    ax = fig.add_subplot(111)
+    _style(ax, grid="y")
+
+    w = pred.predicted_window.to_numpy(dtype=float)
+    lim = float(max(np.abs(w).max(), 2.0)) + 0.5
+    bins = np.linspace(-lim, lim, 36)
+
+    # Shade the non-selective band rather than the two sides: hue is already
+    # carrying novelty in the legend, and reusing it here read as a second
+    # meaning for the same colour.
+    ax.axvspan(-CUT, CUT, color=GRID, alpha=0.45, zorder=0)
+    ax.hist([pred.loc[pred.strictly_novel, "predicted_window"],
+             pred.loc[~pred.strictly_novel, "predicted_window"]],
+            bins=bins, stacked=True, color=[S1, MUTED],
+            label=[f"strictly novel (n={int(pred.strictly_novel.sum())})",
+                   f"seen in training or close to it "
+                   f"(n={int((~pred.strictly_novel).sum())})"])
+    ax.axvline(0, color=GRID, linewidth=1.2)
+    for x in (-CUT, CUT):
+        ax.axvline(x, color=MUTED, linewidth=1.0, ls="--")
+
+    ax.set_xlim(-lim, lim)
+    ax.set_xlabel("Predicted window: pIC50 HDAC1 \u2212 pIC50 class IIa",
+                  fontsize=9.5, color=INK2)
+    ax.set_ylabel("Compounds", fontsize=9.5, color=INK2)
+    ax.set_title("Predicted class I / class IIa selectivity", fontsize=11.5,
+                 color=INK, loc="left", pad=40)
+    ax.text(0.5, -0.17, "\u2190 class IIa-selective        "
+            "shaded band: within ten-fold        class I-selective \u2192",
+            transform=ax.transAxes, fontsize=8.5, color=MUTED, ha="center")
+    leg = ax.legend(frameon=False, fontsize=9, ncol=2,
+                    loc="lower left", bbox_to_anchor=(0, 1.085))
+    for t in leg.get_texts():
+        t.set_color(INK2)
+    fig.tight_layout()
+    if save_to:
+        fig.savefig(save_to, facecolor=SURFACE)
+        print(f"plot written to {save_to}")
+    return fig
+
+
+def plot(pred: pd.DataFrame, results: dict):
+    """Draw whichever figures the supplied data supports."""
+    if results.get("mode") == "prediction_only":
+        return [plot_predictions(pred)]
+    return [plot_window(pred, results), plot_targets(pred)]
 
 
 def plot_targets(pred: pd.DataFrame,

@@ -80,7 +80,28 @@ the repository and skips the clone.
 
 ---
 
-## The data format
+## The input: structures are enough
+
+A list of SMILES is all the notebook needs.
+
+```
+O=C(NO)CCCCCCC(=O)Nc1ccccc1
+Cc1ccc(cc1)S(=O)(=O)N
+```
+
+A `.csv`, a `.smi`/`.txt` list, or SMILES pasted directly into a cell all work.
+Column names are detected automatically, and the notebook prints every column it
+picked so a wrong guess is visible rather than silent.
+
+### Two modes
+
+**Structures only → it predicts.** Every compound gets a predicted window, a call
+(class I-selective, class IIa-selective or non-selective), and a flag if we had
+already trained on it. Nothing is scored, because there is nothing to score
+against.
+
+**Structures plus your measurements → it also scores itself.** Add a column per
+isoform and the notebook compares its predictions against your numbers.
 
 ```
 Compound,SMILES,HDAC1 IC50 (uM),HDAC7 IC50 (uM)
@@ -88,13 +109,17 @@ CMP-001,O=C(NO)CCCCCCC(=O)Nc1ccccc1,0.056,3.2
 CMP-002,Cc1ccc(cc1)S(=O)(=O)N,>50,0.41
 ```
 
-- SMILES column required; compound id optional.
-- One column per isoform measured. Any of HDAC1, HDAC4, HDAC7.
-- Units may be µM, nM, or pIC50 directly — you declare which in the config cell.
+- Units may be µM, nM or pIC50. They are inferred from the column name where
+  possible, and you can set them explicitly.
 - Censored values such as `>50` or `< 0.01` are understood. They are kept and
   counted, but left out of the correlations, because a bound cannot enter a rank
   statistic.
 - Unparseable structures are reported and skipped, not silently dropped.
+
+**Running it twice is the better experiment.** Predict from structures first,
+then rerun with your measurements added. Predictions written before the
+measurements were visible cannot have been tuned to them, and `predictions.csv`
+from the first pass is your record of that.
 
 See [`example/template_input.csv`](example/template_input.csv). The
 structures in it are real compounds, but **the IC50 values are illustrative
