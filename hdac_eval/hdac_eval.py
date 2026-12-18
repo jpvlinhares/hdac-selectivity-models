@@ -32,6 +32,7 @@ Typical use (see the notebook):
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import warnings
@@ -194,12 +195,17 @@ def _load_table(source) -> tuple[pd.DataFrame, str]:
                   and not str(source).lower().endswith((".csv", ".tsv")))
     if text_block:
         lines = [l.strip() for l in str(source).splitlines()]
-        rows = [l.split() for l in lines if l and not l.startswith("#")]
-        if not rows:
+        lines = [l for l in lines if l and not l.startswith("#")]
+        if not lines:
             raise ValueError("no SMILES found in the pasted text")
+        # A comma is never part of a SMILES string, so its presence means the
+        # block is a pasted table with a header rather than a plain list.
+        if "," in lines[0]:
+            return pd.read_csv(io.StringIO("\n".join(lines))), "pasted table"
+        rows = [l.split() for l in lines]
         return (pd.DataFrame({"smiles": [r[0] for r in rows],
                               "name": [" ".join(r[1:]) or None for r in rows]}),
-                "pasted text")
+                "pasted SMILES")
 
     path = Path(source)
     if not path.exists():

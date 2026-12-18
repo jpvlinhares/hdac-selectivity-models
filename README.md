@@ -80,50 +80,52 @@ the repository and skips the clone.
 
 ---
 
-## The input: structures are enough
+## The input: paste your structures
 
-A list of SMILES is all the notebook needs.
+Nothing to upload. Paste SMILES straight into a cell in the notebook, one per
+line, with an optional name after a space:
 
 ```
-O=C(NO)CCCCCCC(=O)Nc1ccccc1
-Cc1ccc(cc1)S(=O)(=O)N
+O=C(NO)CCCCCCC(=O)Nc1ccccc1                 my-compound-1
+Nc1ccccc1NC(=O)c1ccc(CNC(=O)OCc2ccccc2)cc1  my-compound-2
 ```
 
-A `.csv`, a `.smi`/`.txt` list, or SMILES pasted directly into a cell all work.
-Column names are detected automatically, and the notebook prints every column it
-picked so a wrong guess is visible rather than silent.
+### Two modes, chosen automatically
 
-### Two modes
-
-**Structures only → it predicts.** Every compound gets a predicted window, a call
-(class I-selective, class IIa-selective or non-selective), and a flag if we had
-already trained on it. Nothing is scored, because there is nothing to score
+**Structures only → it predicts.** Every compound gets a predicted window, a
+call (class I-selective, class IIa-selective or non-selective), and a flag if we
+had already trained on it. Nothing is scored, because there is nothing to score
 against.
 
-**Structures plus your measurements → it also scores itself.** Add a column per
-isoform and the notebook compares its predictions against your numbers.
+**Add your measurements → it also scores itself.** Paste a comma-separated table
+with a header line instead of a plain list:
 
 ```
-Compound,SMILES,HDAC1 IC50 (uM),HDAC7 IC50 (uM)
-CMP-001,O=C(NO)CCCCCCC(=O)Nc1ccccc1,0.056,3.2
-CMP-002,Cc1ccc(cc1)S(=O)(=O)N,>50,0.41
+smiles,name,HDAC1 IC50 (uM),HDAC7 IC50 (uM)
+O=C(NO)CCCCCCC(=O)Nc1ccccc1,my-compound-1,0.056,3.2
+Cc1ccc(cc1)S(=O)(=O)N,my-compound-2,>50,0.41
 ```
 
-- Units may be µM, nM or pIC50. They are inferred from the column name where
-  possible, and you can set them explicitly.
+Commas never appear in SMILES, so the notebook uses them to tell the two forms
+apart.
+
+- Column names and units are detected automatically, and every column chosen is
+  printed, so a wrong guess is visible rather than silent.
+- Units may be µM, nM or pIC50, inferred from the column name where possible.
 - Censored values such as `>50` or `< 0.01` are understood. They are kept and
   counted, but left out of the correlations, because a bound cannot enter a rank
   statistic.
 - Unparseable structures are reported and skipped, not silently dropped.
 
+Prefer a file? Leave the paste box empty and set `INPUT_FILE` instead. A `.csv`,
+`.tsv`, `.smi` or `.txt` all work. See
+[`example/template_input.csv`](example/template_input.csv) — the structures in
+it are real compounds, but **the IC50 values are illustrative only**.
+
 **Running it twice is the better experiment.** Predict from structures first,
 then rerun with your measurements added. Predictions written before the
 measurements were visible cannot have been tuned to them, and `predictions.csv`
 from the first pass is your record of that.
-
-See [`example/template_input.csv`](example/template_input.csv). The
-structures in it are real compounds, but **the IC50 values are illustrative
-only** — they show the file format and are not measurements.
 
 ---
 
