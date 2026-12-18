@@ -1,0 +1,18 @@
+{
+  ".gitignore": "c6277768fd27c9cc",
+  "HDAC_external_validation.ipynb": "58bb3ba24594826a",
+  "README.md": "79e236b0aecd37b7",
+  "example/template_input.csv": "7a3f4643e2db2188",
+  "hdac_eval/__init__.py": "e3b0c44298fc1c14",
+  "hdac_eval/features.py": "3467721d01a54242",
+  "hdac_eval/hdac_eval.py": "6f19d5aa31e541f2",
+  "manifest.json": "1bac53da27961506",
+  "models/HDAC1.ubj": "b3f79a6a6d67bee6",
+  "models/HDAC4.ubj": "012b218301995c0a",
+  "models/HDAC7.ubj": "892f235f42fdd521",
+  "models/classIIa.ubj": "971d81103b5e4ceb",
+  "models/impute_medians.npz": "99bf016a0907979d",
+  "models/training_fingerprints.npz": "e45085b794dc4d26",
+  "models/training_identities.csv": "649bbf7971f59551",
+  "models/window.ubj": "1c5a677589226936"
+}

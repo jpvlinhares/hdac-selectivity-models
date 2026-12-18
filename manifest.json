@@ -1,0 +1,120 @@
+{
+  "package": "HDAC class I / class IIa selectivity models",
+  "built": "2026-12-18",
+  "feature_spec": {
+    "ecfp_bits": 2048,
+    "ecfp_radius": 2,
+    "n_features": 2081,
+    "descriptors": [
+      "mw",
+      "clogp",
+      "tpsa",
+      "hbd",
+      "hba",
+      "rotatable_bonds",
+      "rings",
+      "aromatic_rings",
+      "heavy_atoms",
+      "fraction_csp3",
+      "heteroatoms",
+      "formal_charge",
+      "qed",
+      "molar_refractivity",
+      "balaban_j",
+      "n_amide_bonds"
+    ],
+    "warheads": [
+      "hydroxamic_acid",
+      "hydroxamate_any",
+      "ortho_aminoanilide",
+      "benzamide",
+      "tfmo_124_classIIa",
+      "tfmo_134",
+      "oxadiazole_124",
+      "oxadiazole_134",
+      "thiol",
+      "thioester_prodrug",
+      "trifluoromethyl_ketone",
+      "mercaptoacetamide",
+      "epoxyketone",
+      "cinnamamide",
+      "sulfonamide",
+      "carbamate",
+      "ester"
+    ]
+  },
+  "models": {
+    "HDAC1": {
+      "file": "models/HDAC1.ubj",
+      "n_train": 10026,
+      "algorithm": "xgboost (censored one-sided loss)",
+      "held_out": {
+        "split": "scaffold-grouped 5-fold",
+        "n": 9297,
+        "rmse": 0.747,
+        "mae": 0.559,
+        "r2": 0.614,
+        "spearman": 0.784
+      }
+    },
+    "HDAC4": {
+      "file": "models/HDAC4.ubj",
+      "n_train": 1554,
+      "algorithm": "xgboost",
+      "held_out": {
+        "split": "scaffold-grouped 5-fold",
+        "n": 1554,
+        "rmse": 0.821,
+        "mae": 0.589,
+        "r2": 0.539,
+        "spearman": 0.745
+      }
+    },
+    "HDAC7": {
+      "file": "models/HDAC7.ubj",
+      "n_train": 592,
+      "algorithm": "xgboost",
+      "held_out": {
+        "split": "scaffold-grouped 5-fold",
+        "n": 592,
+        "rmse": 0.756,
+        "mae": 0.56,
+        "r2": 0.484,
+        "spearman": 0.714
+      }
+    },
+    "classIIa": {
+      "file": "models/classIIa.ubj",
+      "n_train": 1691,
+      "algorithm": "xgboost",
+      "held_out": {
+        "split": "scaffold-grouped 5-fold",
+        "n": 1691,
+        "rmse": 0.799,
+        "mae": 0.582,
+        "r2": 0.551,
+        "spearman": 0.752
+      }
+    },
+    "window": {
+      "file": "models/window.ubj",
+      "n_train": 959,
+      "algorithm": "xgboost, trained directly on the difference",
+      "held_out": {
+        "split": "scaffold-grouped 5-fold",
+        "rmse": 0.907,
+        "r2": 0.656,
+        "spearman": 0.797,
+        "direction_accuracy_over_10x": 0.968,
+        "direction_accuracy_over_100x": 0.996
+      },
+      "beats_subtraction": true
+    }
+  },
+  "notes": [
+    "pIC50 = 9 - log10(IC50 in nM). Higher means more potent.",
+    "window = pIC50(HDAC1) - pIC50(class IIa). Negative means class IIa-selective.",
+    "class IIa is HDAC4 and HDAC7 pooled: on 391 compounds measured on both, their pIC50 values correlate at 0.89 and no compound in the public record is 100-fold selective between them.",
+    "These models rank; they do not measure. The window carries about 0.9 log units of uncertainty."
+  ]
+}
