@@ -65,12 +65,45 @@ NEAR_DUP = 0.90      # above this, a "novel" compound is the same chemistry as
                      # cannot tell them apart and neither can the model.
 N_BOOT = 2000
 MIN_N = 5            # below this, a rank correlation is not worth printing
+OUT_UNITS = "nM"     # unit for reported IC50s; "nM" or "uM"
 PIC50_MIN, PIC50_MAX = 3.0, 12.0
 
 _MORGAN = rdFingerprintGenerator.GetMorganGenerator(
     radius=feat.ECFP_RADIUS, fpSize=feat.ECFP_BITS
 )
 _UNCHARGER = rdMolStandardize.Uncharger()
+
+
+def ic50(pic50, units: str = OUT_UNITS):
+    """pIC50 -> IC50. pIC50 = 9 - log10(IC50 in nM), so this inverts that."""
+    nm = np.power(10.0, 9.0 - np.asarray(pic50, dtype=float))
+    return nm if units == "nM" else nm / 1000.0
+
+
+def fmt_ic50(value, units: str = OUT_UNITS) -> str:
+    """Three significant figures, without scientific notation for normal values."""
+    if value is None or not np.isfinite(value):
+        return "-"
+    if value >= 1e6:
+        return f"{value:.3g}"
+    if value >= 100:
+        return f"{value:,.0f}"
+    if value >= 10:
+        return f"{value:.1f}"
+    if value >= 1:
+        return f"{value:.2f}"
+    return f"{value:.3f}"
+
+
+def fold(window) -> np.ndarray:
+    """A window in log units is a fold-ratio. Always >= 1; direction is separate."""
+    return np.power(10.0, np.abs(np.asarray(window, dtype=float)))
+
+
+def fmt_fold(value) -> str:
+    if value is None or not np.isfinite(value):
+        return "-"
+    return f"{value:,.0f}x" if value >= 10 else f"{value:.1f}x"
 
 
 # --------------------------------------------------------------------------- #
@@ -258,7 +291,7 @@ def read_input(source, smiles_col: str | None = None,
             raise ValueError(
                 f"could not find a SMILES column in {list(src.columns)}. "
                 f"Pass smiles_col='yourcolumn'.")
-        print(f"  structures: '{smiles_col}'")
+        print(f"  SMILES:     '{smiles_col}'")
     if smiles_col not in src.columns:
         raise ValueError(f"no column {smiles_col!r}. Found: {list(src.columns)}")
 
@@ -313,12 +346,12 @@ def read_input(source, smiles_col: str | None = None,
 
     bad = out.inchikey.isna()
     if bad.any():
-        print(f"  {int(bad.sum())} structures could not be parsed and are "
+        print(f"  {int(bad.sum())} SMILES could not be parsed and are "
               f"dropped: {list(out.loc[bad, 'input_id'][:5])}"
               f"{' ...' if bad.sum() > 5 else ''}")
         out = out[~bad].reset_index(drop=True)
     if out.empty:
-        raise ValueError("no usable structures were read")
+        raise ValueError("no usable SMILES were read")
 
     present = [t for t in CLASS_IIA if f"measured_{t}" in out.columns]
     if present and "measured_classIIa" not in out.columns:
@@ -424,6 +457,17 @@ def predict(pkg: Package, data: pd.DataFrame,
 
     # The actionable output when no measurements are supplied: which side of
     # the family the compound favours. CUT is one log unit, i.e. ten-fold.
+    # Reported in IC50 and fold, which is how potency and selectivity are
+    # actually quoted. The pIC50 columns stay in the file: they are the scale
+    # the models work on and what the scoring code reads.
+    for t in TARGETS:
+        out[f"IC50_{t}_{OUT_UNITS}"] = np.round(
+            ic50(out[f"predicted_{t}"]), 4)
+    out["fold_selectivity"] = np.round(fold(out.predicted_window), 1)
+    out["selective_for"] = np.select(
+        [out.predicted_window > CUT, out.predicted_window < -CUT],
+        ["HDAC1 (class I)", "class IIa"], default="neither")
+
     out["call"] = np.select(
         [out.predicted_window > CUT, out.predicted_window < -CUT],
         ["class I-selective", "class IIa-selective"], default="non-selective")
@@ -614,7 +658,7 @@ def report_predictions(results: dict, pred: pd.DataFrame, top: int = 10,
     print(f"  {results['n_strictly_novel']:>5} strictly novel")
     print(f"  {results['n_in_domain']:>5} inside the applicability domain")
 
-    print("\ncall (window beyond +/-1 log unit, i.e. ten-fold):")
+    print("\ncall (more than ten-fold apart):")
     for k in ("class IIa-selective", "class I-selective", "non-selective"):
         print(f"  {results['calls'].get(k, 0):>5}  {k}")
 
@@ -629,17 +673,23 @@ def report_predictions(results: dict, pred: pd.DataFrame, top: int = 10,
         if d.empty:
             print("  none predicted on this side")
             continue
-        print(f"  {'compound':<24}{'window':>8}{'HDAC1':>8}{'IIa':>7}"
-              f"{'Tc':>7}  novel")
+        u = OUT_UNITS
+        print(f"  {'compound':<22}{'HDAC1 IC50':>12}{'classIIa IC50':>15}"
+              f"{'selectivity':>14}{'Tc':>6}  novel")
         for _, r in d.iterrows():
-            print(f"  {str(r.input_id)[:23]:<24}{r.predicted_window:>8.2f}"
-                  f"{r.predicted_HDAC1:>8.2f}{r.predicted_classIIa:>7.2f}"
-                  f"{r.nearest_training_tanimoto:>7.2f}"
+            side = "class IIa" if r.predicted_window < 0 else "HDAC1"
+            sel = f"{fmt_fold(r.fold_selectivity)} {side}"
+            print(f"  {str(r.input_id)[:21]:<22}"
+                  f"{fmt_ic50(r[f'IC50_HDAC1_{u}']) + ' ' + u:>12}"
+                  f"{fmt_ic50(r[f'IC50_classIIa_{u}']) + ' ' + u:>15}"
+                  f"{sel:>14}{r.nearest_training_tanimoto:>6.2f}"
                   f"  {'yes' if r.strictly_novel else 'no'}")
 
     print("\n" + "-" * 78)
-    print("These are ranks, not measurements. The window carries about 0.9 log")
-    print("units of uncertainty, and compounds with a low Tc are extrapolation.")
+    print("These are ranks, not measurements. The selectivity ratio is uncertain")
+    print("to roughly eight-fold either way, so treat it as an ordering, not a")
+    print("number to quote. Tc is similarity to the nearest compound we trained")
+    print("on: below 0.35 the model is extrapolating.")
     print("Send measurements back and rerun to have the notebook score itself.")
     print("-" * 78)
     if save_to:
@@ -721,6 +771,33 @@ def _style(ax, grid="both"):
     ax.set_axisbelow(True)
 
 
+def _fold_axis(ax, lo: float, hi: float, which: str = "x") -> None:
+    """Label a window axis in fold-ratio. 0 is 1x; +/-2 is 100x either way."""
+    # Only ticks actually inside the axis, and thinned when there are many:
+    # "100,000x" labels collide long before the numbers stop being readable.
+    ticks = [t for t in range(int(np.ceil(lo)), int(np.floor(hi)) + 1)
+             if lo <= t <= hi]
+    if len(ticks) > 9:
+        ticks = [t for t in ticks if t % 2 == 0]
+    labels = ["1x" if t == 0 else f"{10 ** abs(t):,.0f}x" for t in ticks]
+    (ax.set_xticks if which == "x" else ax.set_yticks)(ticks)
+    (ax.set_xticklabels if which == "x" else ax.set_yticklabels)(labels)
+
+
+def _ic50_axis(ax, lo: float, hi: float, which: str = "x") -> None:
+    """Label a pIC50 axis with the IC50 it corresponds to."""
+    ticks = [t for t in range(int(np.ceil(lo)), int(np.floor(hi)) + 1)
+             if lo <= t <= hi]
+    labels = []
+    for t in ticks:
+        nm = 10 ** (9 - t)
+        labels.append(f"{nm:,.0f} nM" if nm < 1000 else
+                      f"{nm/1000:,.0f} \u00b5M" if nm < 1e6 else
+                      f"{nm/1e6:,.0f} mM")
+    (ax.set_xticks if which == "x" else ax.set_yticks)(ticks)
+    (ax.set_xticklabels if which == "x" else ax.set_yticklabels)(labels)
+
+
 def plot_window(pred: pd.DataFrame, results: dict,
                 save_to: str | Path | None = "window_external.png"):
     import matplotlib.pyplot as plt
@@ -765,9 +842,14 @@ def plot_window(pred: pd.DataFrame, results: dict,
 
     ax.set_xlim(-lim, lim)
     ax.set_ylim(-lim, lim)
-    ax.set_xlabel("Measured window: pIC50 HDAC1 − pIC50 class IIa", fontsize=9.5,
-                  color=INK2)
-    ax.set_ylabel("Predicted window", fontsize=9.5, color=INK2)
+    _fold_axis(ax, -lim, lim, "x")
+    _fold_axis(ax, -lim, lim, "y")
+    ax.set_xlabel("Measured selectivity  (\u2190 class IIa     HDAC1 \u2192)",
+                  fontsize=9.5, color=INK2)
+    # A symmetric fold axis reads identically above and below 1x, so both
+    # axes have to carry the direction or the lower half is ambiguous.
+    ax.set_ylabel("Predicted selectivity  (\u2191 HDAC1     class IIa \u2193)",
+                  fontsize=9.5, color=INK2)
     ax.set_title("External validation: class I / class IIa selectivity window",
                  fontsize=11.5, color=INK, loc="left", pad=12)
     leg = ax.legend(frameon=False, fontsize=9, loc="lower right")
@@ -789,7 +871,7 @@ def plot_predictions(pred: pd.DataFrame,
     _style(ax, grid="y")
 
     w = pred.predicted_window.to_numpy(dtype=float)
-    lim = float(max(np.abs(w).max(), 2.0)) + 0.5
+    lim = float(max(np.abs(w).max(), 2.0)) + 0.2
     bins = np.linspace(-lim, lim, 36)
 
     # Shade the non-selective band rather than the two sides: hue is already
@@ -807,13 +889,13 @@ def plot_predictions(pred: pd.DataFrame,
         ax.axvline(x, color=MUTED, linewidth=1.0, ls="--")
 
     ax.set_xlim(-lim, lim)
-    ax.set_xlabel("Predicted window: pIC50 HDAC1 \u2212 pIC50 class IIa",
-                  fontsize=9.5, color=INK2)
+    _fold_axis(ax, -lim, lim)
+    ax.set_xlabel("Predicted selectivity", fontsize=9.5, color=INK2)
     ax.set_ylabel("Compounds", fontsize=9.5, color=INK2)
     ax.set_title("Predicted class I / class IIa selectivity", fontsize=11.5,
                  color=INK, loc="left", pad=40)
-    ax.text(0.5, -0.17, "\u2190 class IIa-selective        "
-            "shaded band: within ten-fold        class I-selective \u2192",
+    ax.text(0.5, -0.19, "\u2190 more potent on class IIa        "
+            "shaded: within ten-fold        more potent on HDAC1 \u2192",
             transform=ax.transAxes, fontsize=8.5, color=MUTED, ha="center")
     leg = ax.legend(frameon=False, fontsize=9, ncol=2,
                     loc="lower left", bbox_to_anchor=(0, 1.085))
@@ -858,10 +940,14 @@ def plot_targets(pred: pd.DataFrame,
                    s=34, color=S1, alpha=0.85, linewidths=0)
         ax.set_xlim(lo, hi)
         ax.set_ylim(lo, hi)
+        _ic50_axis(ax, lo, hi, "x")
+        _ic50_axis(ax, lo, hi, "y")
+        ax.tick_params(labelsize=8)
         ax.set_title(t, fontsize=10, color=INK, loc="left")
-        ax.set_xlabel("Measured pIC50", fontsize=9, color=INK2)
+        ax.set_xlabel("Measured IC50  (more potent \u2192)", fontsize=9,
+                      color=INK2)
         if i == 1:
-            ax.set_ylabel("Predicted pIC50", fontsize=9, color=INK2)
+            ax.set_ylabel("Predicted IC50", fontsize=9, color=INK2)
     fig.suptitle("Per-target potency  (orange = seen in training or a close "
                  "analogue, blue = strictly novel)",
                  fontsize=11, color=INK, x=0.012, ha="left")

@@ -10,20 +10,29 @@ This repository exists so that anyone can test the models on their own
 measurements. **Click the badge above** — the notebook opens in Google Colab,
 fetches the models itself, and walks you through it. You only supply a CSV.
 
-Your structures stay with you. Nothing is sent back to us.
+Your SMILES stay with you. Nothing is sent back to us.
 
 ---
 
 ## What the models predict
 
-- **`predicted_HDAC1`** — pIC50 against HDAC1 (class I)
-- **`predicted_classIIa`** — pIC50 against class IIa (HDAC4 and HDAC7 pooled)
-- **`predicted_window`** — pIC50(HDAC1) − pIC50(class IIa)
+| Column | Meaning |
+|---|---|
+| `IC50_HDAC1_nM` | predicted IC50 against HDAC1 (class I), in nM |
+| `IC50_classIIa_nM` | predicted IC50 against class IIa (HDAC4 and HDAC7 pooled) |
+| `fold_selectivity` | how many times more potent on one side than the other |
+| `selective_for` | which side that is, or `neither` when within ten-fold |
 
-pIC50 = 9 − log10(IC50 in nM). Higher is more potent; one unit is ten-fold.
+**Selectivity is the point of the project.** A compound reported as 100x
+`selective_for` class IIa is a hundred times more potent on HDAC4/HDAC7 than on
+HDAC1.
 
-The window is the point. **+2** means 100-fold selective for HDAC1; **−2** means
-100-fold selective for class IIa.
+The output also keeps the `predicted_*` columns in pIC50 — the log scale the
+models actually work on, and what any further analysis will want. The two are
+the same numbers: pIC50 = 9 − log10(IC50 in nM).
+
+Treat these as an ordering, not as measurements. The selectivity ratio is
+uncertain to roughly eight-fold either way.
 
 HDAC4 and HDAC7 are pooled deliberately. On 391 public compounds measured against
 both, the two correlate at 0.89, and not one is even 100-fold selective between
@@ -80,10 +89,10 @@ the repository and skips the clone.
 
 ---
 
-## The input: paste your structures
+## The input: paste your SMILES
 
-Nothing to upload. Paste SMILES straight into a cell in the notebook, one per
-line, with an optional name after a space:
+Nothing to upload. Paste your SMILES straight into a cell in the notebook,
+one per line, with an optional name after a space:
 
 ```
 O=C(NO)CCCCCCC(=O)Nc1ccccc1                 my-compound-1
@@ -92,7 +101,7 @@ Nc1ccccc1NC(=O)c1ccc(CNC(=O)OCc2ccccc2)cc1  my-compound-2
 
 ### Two modes, chosen automatically
 
-**Structures only → it predicts.** Every compound gets a predicted window, a
+**SMILES only → it predicts.** Every compound gets a predicted window, a
 call (class I-selective, class IIa-selective or non-selective), and a flag if we
 had already trained on it. Nothing is scored, because there is nothing to score
 against.
@@ -115,14 +124,14 @@ apart.
 - Censored values such as `>50` or `< 0.01` are understood. They are kept and
   counted, but left out of the correlations, because a bound cannot enter a rank
   statistic.
-- Unparseable structures are reported and skipped, not silently dropped.
+- SMILES that cannot be parsed are reported and skipped, not silently dropped.
 
 Prefer a file? Leave the paste box empty and set `INPUT_FILE` instead. A `.csv`,
 `.tsv`, `.smi` or `.txt` all work. See
-[`example/template_input.csv`](example/template_input.csv) — the structures in
+[`example/template_input.csv`](example/template_input.csv) — the SMILES in
 it are real compounds, but **the IC50 values are illustrative only**.
 
-**Running it twice is the better experiment.** Predict from structures first,
+**Running it twice is the better experiment.** Predict from SMILES first,
 then rerun with your measurements added. Predictions written before the
 measurements were visible cannot have been tuned to them, and `predictions.csv`
 from the first pass is your record of that.
@@ -176,7 +185,7 @@ your chemistry — worth knowing before anyone commits to synthesis.
 
 ## What the notebook writes
 
-- `results.json` — summary statistics only, **no structures**
+- `results.json` — summary statistics only, **no SMILES**
 - `window_external.png`, `targets_external.png` — plots, **no compound identities**
 - `predictions.csv` — per-compound predictions, plus the `strictly_novel`,
   `near_duplicate` and `nearest_training_tanimoto` columns; **this one does
