@@ -1,6 +1,6 @@
 {
   "package": "HDAC class I / class IIa selectivity models",
-  "built": "2026-12-18",
+  "built": "2026-12-21",
   "feature_spec": {
     "ecfp_bits": 2048,
     "ecfp_radius": 2,

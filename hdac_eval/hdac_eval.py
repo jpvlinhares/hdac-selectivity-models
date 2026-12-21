@@ -376,10 +376,9 @@ def read_input(source, smiles_col: str | None = None,
         print(f"  note: {int(dup.sum())} rows share a standard InChIKey with "
               f"another row (salts or stereoisomers collapsing together)")
 
-    mode = ("predict and score" if any(c.startswith("measured_")
-                                       for c in out.columns)
-            else "predict only (no measurements supplied)")
-    print(f"read {len(out)} compounds from {origin} -- {mode}")
+    scoring = any(c.startswith("measured_") for c in out.columns)
+    extra = "  (measurements supplied, so they will also be scored)" if scoring else ""
+    print(f"read {len(out)} compounds from {origin}{extra}")
     return out
 
 
@@ -464,6 +463,10 @@ def predict(pkg: Package, data: pd.DataFrame,
         out[f"IC50_{t}_{OUT_UNITS}"] = np.round(
             ic50(out[f"predicted_{t}"]), 4)
     out["fold_selectivity"] = np.round(fold(out.predicted_window), 1)
+    # The headline selectivity comes from the dedicated window model, so it
+    # does NOT equal the ratio of the two IC50s above. That ratio is kept
+    # alongside it: when the two disagree badly the prediction is shaky.
+    out["fold_from_IC50s"] = np.round(fold(out.predicted_window_subtraction), 1)
     out["selective_for"] = np.select(
         [out.predicted_window > CUT, out.predicted_window < -CUT],
         ["HDAC1 (class I)", "class IIa"], default="neither")
@@ -478,8 +481,12 @@ def predict(pkg: Package, data: pd.DataFrame,
 
     if write_to:
         out.to_csv(write_to, index=False)
+        # The "before scoring" note is the audit trail for the two-pass
+        # experiment; it only means anything when there is scoring to come.
+        when = (" before any scoring"
+                if any(c.startswith("measured_") for c in out.columns) else "")
         print(f"predictions written to {write_to} "
-              f"({len(out)} compounds) before any scoring")
+              f"({len(out)} compounds){when}")
 
     n_tr = int((~out.is_novel).sum())
     n_near = int(out.near_duplicate.sum())
@@ -490,11 +497,30 @@ def predict(pkg: Package, data: pd.DataFrame,
         print(f"  {n_near} are close analogues of training compounds "
               f"(Tanimoto >= {NEAR_DUP}) -- novel by structure, but not to "
               f"the model")
-    print(f"  {n_strict} of {len(out)} are strictly novel  <-- these carry "
-          f"the result")
+    tail = ("  <-- these carry the result"
+            if any(c.startswith("measured_") for c in out.columns) else "")
+    print(f"  {n_strict} of {len(out)} are new to the models{tail}")
     print(f"  {int(out.in_domain.sum())} of {len(out)} are inside the "
           f"applicability domain (Tanimoto >= {AD_MIN})")
     return out
+
+
+def summary_table(pred: pd.DataFrame, units: str = OUT_UNITS) -> pd.DataFrame:
+    """The whole answer in one frame: potency, selectivity, and how far the
+    compound sits from what the models were trained on."""
+    t = pd.DataFrame({
+        "compound": pred.input_id,
+        f"HDAC1 IC50 ({units})": [fmt_ic50(v, units)
+                                  for v in pred[f"IC50_HDAC1_{units}"]],
+        f"class IIa IC50 ({units})": [fmt_ic50(v, units)
+                                      for v in pred[f"IC50_classIIa_{units}"]],
+        "selectivity": [fmt_fold(v) for v in pred.fold_selectivity],
+        "favours": pred.selective_for,
+        "in training": np.where(pred.is_novel, "no", "yes"),
+        "similarity": pred.nearest_training_tanimoto,
+        "in domain": np.where(pred.in_domain, "yes", "NO"),
+    })
+    return t
 
 
 # --------------------------------------------------------------------------- #
